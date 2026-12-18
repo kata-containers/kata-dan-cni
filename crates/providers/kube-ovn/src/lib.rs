@@ -325,20 +325,8 @@ impl Provider for KubeOvnProvider {
         &'a self,
         identity: &'a PodIdentity,
         selection: &'a NetworkSelection,
-    ) -> ProviderFuture<'a> {
-        Box::pin(async move {
-            self.resolve_inner(identity, selection)
-                .await
-                .map(|(allocation, port, _)| (allocation, port))
-        })
-    }
-
-    fn resolve_with_port_config<'a>(
-        &'a self,
-        identity: &'a PodIdentity,
-        selection: &'a NetworkSelection,
     ) -> ProviderFuture<'a, (NetworkAllocation, LogicalPort, HostPortConfig)> {
-        Box::pin(async move { self.resolve_inner(identity, selection).await })
+        Box::pin(self.resolve_inner(identity, selection))
     }
 
     fn verify_port_config<'a>(
@@ -375,6 +363,8 @@ impl Provider for KubeOvnProvider {
             current.pod_name.clone_from(&identity.name);
             current.pod_namespace.clone_from(&identity.namespace);
             if &current != expected {
+                // Only a changed snapshot needs validation after ADD.
+                current.validate()?;
                 return Err(ProviderError::NotReady(
                     "Pod host port settings changed while the endpoint was being created".into(),
                 ));
@@ -584,7 +574,7 @@ mod tests {
             (SUBNET_PATH, subnet(json!({"mtu": 1400}))),
         ]);
         let (allocation, port, settings) = KubeOvnProvider::new(client, "node-a".into())
-            .resolve_with_port_config(&identity(), &selection("eth0"))
+            .resolve(&identity(), &selection("eth0"))
             .await
             .expect("ready allocation");
         server.await.expect("read-only API assertions");
@@ -672,7 +662,7 @@ mod tests {
             .expect("OVN-backed provider")
             .with_pod(pod);
         let (allocation, port, config) = provider
-            .resolve_with_port_config(&identity(), &selection("net1"))
+            .resolve(&identity(), &selection("net1"))
             .await
             .expect("interface-scoped allocation");
         server.await.expect("no extra Pod GET for cached readiness");
@@ -782,7 +772,7 @@ mod tests {
             ]);
             let provider = KubeOvnProvider::new(client, "node-a".into()).with_pod(original);
             let (_, port, config) = provider
-                .resolve_with_port_config(&identity(), &selection("eth0"))
+                .resolve(&identity(), &selection("eth0"))
                 .await
                 .expect("initial allocation");
             let result = provider

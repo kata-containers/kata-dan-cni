@@ -64,32 +64,10 @@ pub trait OvsControl: Send + Sync {
 
     fn interfaces_with_iface_id(&self, iface_id: &str) -> Result<Vec<String>, OvsError>;
 
-    /// Atomically create an exclusive binding owned by this attachment.
+    /// Atomically create an exclusive binding and its initial traffic policy.
     /// A failed snapshot guard returns TransactionConflict without committing.
-    fn add_port(&self, spec: &OvsPortSpec) -> Result<(), OvsError>;
-
-    /// Create a port with its initial traffic policy in the same transaction.
-    fn add_port_with_config(
-        &self,
-        spec: &OvsPortSpec,
-        config: &HostPortConfig,
-    ) -> Result<(), OvsError> {
-        if config.is_empty() {
-            self.add_port(spec)
-        } else {
-            Err(OvsError::InvalidInput(
-                "OVS control does not support initial host port policies".into(),
-            ))
-        }
-    }
+    fn add_port(&self, spec: &OvsPortSpec, config: &HostPortConfig) -> Result<(), OvsError>;
 
     /// Delete the inspected resource only while its exact identity and owner match.
     fn delete_owned_port(&self, info: &OvsPortInfo, owner_id: &str) -> Result<(), OvsError>;
-
-    /// Return the datapath type, or `None` when the bridge does not exist.
-    fn bridge_datapath_type(&self, bridge_name: &str) -> Result<Option<String>, OvsError> {
-        Err(OvsError::OperationFailed(format!(
-            "OVS control does not support querying datapath type for `{bridge_name}`"
-        )))
-    }
 }
