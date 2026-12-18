@@ -25,13 +25,6 @@ pub(crate) fn encode_device(device: &DanDevice, cni_version: &str) -> (Value, Va
         ),
     };
     let allocation = &device.allocation;
-    let mac = allocation
-        .mac_address
-        .0
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<Vec<_>>()
-        .join(":");
     let addresses = allocation
         .addresses
         .iter()
@@ -50,7 +43,7 @@ pub(crate) fn encode_device(device: &DanDevice, cni_version: &str) -> (Value, Va
     let dan = json!({
         "netns": null,
         "devices": [{
-            "name": device.guest_if_name, "guest_mac": mac,
+            "name": device.guest_if_name, "guest_mac": allocation.mac_address.to_string(),
             "device": endpoint,
             "network_info": {
                 "interface": {"ip_addresses": addresses, "mtu": allocation.mtu, "ntype": network_type, "flags": 0},
@@ -317,11 +310,9 @@ impl RuntimeDevice {
         let endpoint = match device.device {
             RuntimeEndpoint::HostTap { tap_name } => DanEndpoint::HostTap { tap_name },
         };
-        let mac = device
+        let mac_address = device
             .guest_mac
-            .split(':')
-            .map(|byte| u8::from_str_radix(byte, 16))
-            .collect::<Result<Vec<_>, _>>()
+            .parse::<MacAddress>()
             .map_err(|error| invalid_dan(error.to_string()))?;
         let addresses = device
             .network_info
@@ -360,10 +351,7 @@ impl RuntimeDevice {
             })
             .collect::<Result<Vec<_>, CniError>>()?;
         let allocation = NetworkAllocation {
-            mac_address: MacAddress(
-                mac.try_into()
-                    .map_err(|_| invalid_dan("MAC address must have six bytes"))?,
-            ),
+            mac_address,
             addresses,
             routes,
             mtu: device.network_info.interface.mtu,

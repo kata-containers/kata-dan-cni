@@ -40,98 +40,6 @@ impl<C> OvsDbControl<C> {
 }
 
 impl<C: OvsDbClient> OvsDbControl<C> {
-    fn create_port(&self, spec: &OvsPortSpec, config: &HostPortConfig) -> Result<(), OvsError> {
-        validate_name(&spec.bridge_name)?;
-        validate_name(&spec.port_name)?;
-        config
-            .validate()
-            .map_err(|error| OvsError::InvalidInput(error.to_string()))?;
-        let policy = if config.is_empty() {
-            None
-        } else {
-            Some(initial_policy::InitialPolicy::read(
-                &self.client,
-                spec,
-                config,
-            )?)
-        };
-        let bridge_uuid = match &policy {
-            Some(policy) => policy.bridge_uuid.clone(),
-            None => self.bridge_uuid(&spec.bridge_name)?,
-        };
-        let mut interface_ids = BTreeMap::from([
-            (IFACE_ID_EXTERNAL_ID.to_string(), spec.iface_id.clone()),
-            (OWNER_EXTERNAL_ID.to_string(), spec.owner_id.clone()),
-        ]);
-        if let Some(ip) = spec.encapsulation_ip {
-            interface_ids.insert(ENCAP_IP_EXTERNAL_ID.to_string(), ip.to_string());
-        }
-        let port_ids = BTreeMap::from([(OWNER_EXTERNAL_ID.to_string(), spec.owner_id.clone())]);
-        let mut interface_row = json!({
-            "name": spec.port_name,
-            "type": spec.interface_type,
-            "options": ovs_map(&spec.options),
-            "external_ids": ovs_map(&interface_ids),
-        });
-        if let Some(mtu) = spec.mtu_request {
-            interface_row["mtu_request"] = json!(mtu);
-        }
-        if config.has_qos() {
-            // Annotation directions are from the Pod's perspective.
-            let rate = config.egress_rate_mbps * 1_000;
-            interface_row["ingress_policing_rate"] = json!(rate);
-            interface_row["ingress_policing_burst"] = json!(rate * 8 / 10);
-        }
-        let mut port_row = json!({
-            "name": spec.port_name,
-            "interfaces": ovs_uuid_set("named-uuid", NEW_INTERFACE_UUID),
-            "external_ids": ovs_map(&port_ids),
-        });
-        if let Some(qos) = policy.as_ref().and_then(|policy| policy.port_qos.as_ref()) {
-            port_row["qos"] = qos.clone();
-        }
-        let mut operations = vec![
-            wait_rows_operation(
-                "Bridge",
-                where_name(&spec.bridge_name),
-                &["_uuid"],
-                vec![json!({"_uuid": ovs_uuid("uuid", &bridge_uuid)})],
-            ),
-            wait_empty_operation(
-                "Interface",
-                vec![includes_external_id(IFACE_ID_EXTERNAL_ID, &spec.iface_id)],
-            ),
-            wait_empty_operation("Interface", where_name(&spec.port_name)),
-            wait_empty_operation("Port", where_name(&spec.port_name)),
-        ];
-        if let Some(policy) = &policy {
-            operations.extend(policy.guards.clone());
-            operations.extend(policy.operations.clone());
-        }
-        operations.extend([
-            json!({"op": "insert", "table": "Interface", "uuid-name": NEW_INTERFACE_UUID, "row": interface_row}),
-            json!({"op": "insert", "table": "Port", "uuid-name": NEW_PORT_UUID, "row": port_row}),
-        ]);
-        if let Some(mirror_uuid) = policy
-            .as_ref()
-            .and_then(|policy| policy.mirror_uuid.as_ref())
-        {
-            operations.push(json!({
-                "op": "mutate", "table": "Mirror", "where": where_uuid(mirror_uuid),
-                "mutations": [["select_dst_port", "insert", ovs_uuid_set("named-uuid", NEW_PORT_UUID)]],
-            }));
-        }
-        // Publish only the fully configured endpoint; daemon updates cannot see
-        // an Interface without its initial policing, QoS and mirror selection.
-        let attach_index = operations.len();
-        operations.push(json!({
-            "op": "mutate", "table": "Bridge", "where": where_uuid(&bridge_uuid),
-            "mutations": [["ports", "insert", ovs_uuid_set("named-uuid", NEW_PORT_UUID)]],
-        }));
-        let results = self.client.transact(operations)?;
-        require_count(&results[attach_index], 1, "attach Port to Bridge")
-    }
-
     fn inspect_port(
         &self,
         port_name: &str,
@@ -321,16 +229,96 @@ impl<C: OvsDbClient> OvsControl for OvsDbControl<C> {
             .collect()
     }
 
-    fn add_port(&self, spec: &OvsPortSpec) -> Result<(), OvsError> {
-        self.create_port(spec, &HostPortConfig::default())
-    }
-
-    fn add_port_with_config(
-        &self,
-        spec: &OvsPortSpec,
-        config: &HostPortConfig,
-    ) -> Result<(), OvsError> {
-        self.create_port(spec, config)
+    fn add_port(&self, spec: &OvsPortSpec, config: &HostPortConfig) -> Result<(), OvsError> {
+        validate_name(&spec.bridge_name)?;
+        validate_name(&spec.port_name)?;
+        config
+            .validate()
+            .map_err(|error| OvsError::InvalidInput(error.to_string()))?;
+        let policy = if config.is_empty() {
+            None
+        } else {
+            Some(initial_policy::InitialPolicy::read(
+                &self.client,
+                spec,
+                config,
+            )?)
+        };
+        let bridge_uuid = match &policy {
+            Some(policy) => policy.bridge_uuid.clone(),
+            None => self.bridge_uuid(&spec.bridge_name)?,
+        };
+        let mut interface_ids = BTreeMap::from([
+            (IFACE_ID_EXTERNAL_ID.to_string(), spec.iface_id.clone()),
+            (OWNER_EXTERNAL_ID.to_string(), spec.owner_id.clone()),
+        ]);
+        if let Some(ip) = spec.encapsulation_ip {
+            interface_ids.insert(ENCAP_IP_EXTERNAL_ID.to_string(), ip.to_string());
+        }
+        let port_ids = BTreeMap::from([(OWNER_EXTERNAL_ID.to_string(), spec.owner_id.clone())]);
+        let mut interface_row = json!({
+            "name": spec.port_name,
+            "type": spec.interface_type,
+            "options": ovs_map(&spec.options),
+            "external_ids": ovs_map(&interface_ids),
+        });
+        if let Some(mtu) = spec.mtu_request {
+            interface_row["mtu_request"] = json!(mtu);
+        }
+        if config.has_qos() {
+            // Annotation directions are from the Pod's perspective.
+            let rate = config.egress_rate_mbps * 1_000;
+            interface_row["ingress_policing_rate"] = json!(rate);
+            interface_row["ingress_policing_burst"] = json!(rate * 8 / 10);
+        }
+        let mut port_row = json!({
+            "name": spec.port_name,
+            "interfaces": ovs_uuid_set("named-uuid", NEW_INTERFACE_UUID),
+            "external_ids": ovs_map(&port_ids),
+        });
+        if let Some(qos) = policy.as_ref().and_then(|policy| policy.port_qos.as_ref()) {
+            port_row["qos"] = qos.clone();
+        }
+        let mut operations = vec![
+            wait_rows_operation(
+                "Bridge",
+                where_name(&spec.bridge_name),
+                &["_uuid"],
+                vec![json!({"_uuid": ovs_uuid("uuid", &bridge_uuid)})],
+            ),
+            wait_empty_operation(
+                "Interface",
+                vec![includes_external_id(IFACE_ID_EXTERNAL_ID, &spec.iface_id)],
+            ),
+            wait_empty_operation("Interface", where_name(&spec.port_name)),
+            wait_empty_operation("Port", where_name(&spec.port_name)),
+        ];
+        if let Some(policy) = &policy {
+            operations.extend(policy.guards.clone());
+            operations.extend(policy.operations.clone());
+        }
+        operations.extend([
+            json!({"op": "insert", "table": "Interface", "uuid-name": NEW_INTERFACE_UUID, "row": interface_row}),
+            json!({"op": "insert", "table": "Port", "uuid-name": NEW_PORT_UUID, "row": port_row}),
+        ]);
+        if let Some(mirror_uuid) = policy
+            .as_ref()
+            .and_then(|policy| policy.mirror_uuid.as_ref())
+        {
+            operations.push(json!({
+                "op": "mutate", "table": "Mirror", "where": where_uuid(mirror_uuid),
+                "mutations": [["select_dst_port", "insert", ovs_uuid_set("named-uuid", NEW_PORT_UUID)]],
+            }));
+        }
+        // Publish only the fully configured endpoint; daemon updates cannot see
+        // an Interface without its initial policing, QoS and mirror selection.
+        let attach_index = operations.len();
+        operations.push(json!({
+            "op": "mutate", "table": "Bridge", "where": where_uuid(&bridge_uuid),
+            "mutations": [["ports", "insert", ovs_uuid_set("named-uuid", NEW_PORT_UUID)]],
+        }));
+        let results = self.client.transact(operations)?;
+        require_count(&results[attach_index], 1, "attach Port to Bridge")
     }
 
     fn delete_owned_port(&self, info: &OvsPortInfo, owner_id: &str) -> Result<(), OvsError> {
@@ -419,28 +407,6 @@ impl<C: OvsDbClient> OvsControl for OvsDbControl<C> {
             require_count(result, 1, "destroy unshared QoS or Queue")?;
         }
         Ok(())
-    }
-
-    fn bridge_datapath_type(&self, bridge_name: &str) -> Result<Option<String>, OvsError> {
-        validate_name(bridge_name)?;
-        let results = self.client.transact(vec![select_operation(
-            "Bridge",
-            where_name(bridge_name),
-            &["name", "datapath_type"],
-        )])?;
-        match operation_rows(&results[0], "select Bridge")? {
-            [] => Ok(None),
-            [value] => {
-                let row = required_row(value, "Bridge")?;
-                if required_string(row, "name")? != bridge_name {
-                    return Err(operation_failed("OVS returned an unexpected bridge"));
-                }
-                required_string(row, "datapath_type").map(Some)
-            }
-            _ => Err(operation_failed(format!(
-                "OVS bridge `{bridge_name}` is ambiguous"
-            ))),
-        }
     }
 }
 
@@ -713,6 +679,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::{OvsControl, OvsDbClient, OvsDbControl, OvsError, OvsPortInfo, OvsPortSpec};
+    use dan_core::HostPortConfig;
     use serde_json::{json, Value};
 
     const PORT: &str = "00000000-0000-0000-0000-000000000001";
@@ -839,7 +806,7 @@ mod tests {
             json!({"_uuid": uuid(BRIDGE), "name": "br-int"}),
         ])]]);
         OvsDbControl::new(database.clone())
-            .add_port(&spec())
+            .add_port(&spec(), &HostPortConfig::default())
             .expect("create");
         let writes = database.mutations();
         assert_eq!(writes.len(), 1, "endpoint publication must be atomic");
