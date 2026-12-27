@@ -92,19 +92,54 @@ impl<C> OvsBinding<C> {
 }
 
 impl<C: OvsControl> OvsBinding<C> {
-    pub fn create_or_validate(&self, spec: &OvsPortSpec) -> Result<CreateOutcome, OvsError> {
-        create_or_validate_with(&self.control, spec, READY_TIMEOUT, POLL_INTERVAL)
-    }
-
-    pub fn create_or_validate_with_config(
+    pub fn create_or_validate(
         &self,
         spec: &OvsPortSpec,
         config: &HostPortConfig,
     ) -> Result<CreateOutcome, OvsError> {
-        config
-            .validate()
-            .map_err(|error| OvsError::InvalidInput(error.to_string()))?;
-        create_or_validate_configured(&self.control, spec, config, READY_TIMEOUT, POLL_INTERVAL)
+        let control = &self.control;
+        let mut retry = ConflictRetry::new();
+        let created = loop {
+            if let Some(info) = control.inspect(&spec.port_name)? {
+                info.validate_configured(spec)?;
+                break false;
+            }
+            let names = control.interfaces_with_iface_id(&spec.iface_id)?;
+            if names.iter().any(|name| name != &spec.port_name) {
+                return Err(OvsError::OperationFailed(format!(
+                    "OVS iface-id `{}` is already in use",
+                    spec.iface_id
+                )));
+            }
+            if !names.is_empty() {
+                retry.after_conflict(OvsError::TransactionConflict(
+                    "OVS port appeared after the ADD snapshot".into(),
+                ))?;
+                continue;
+            }
+            match control.add_port(spec, config) {
+                Ok(()) => break true,
+                Err(error @ OvsError::TransactionConflict(_)) => retry.after_conflict(error)?,
+                Err(error) => {
+                    // An I/O failure may follow a commit; clean up owned rows without retrying.
+                    return Err(cleanup_failed_create(control, spec, error));
+                }
+            }
+        };
+        let ready = ensure_iface_id_unique(control, spec)
+            .and_then(|()| wait_until_ready(control, &spec.port_name));
+        if let Err(error) = ready {
+            return Err(if created {
+                cleanup_failed_create(control, spec, error)
+            } else {
+                error
+            });
+        }
+        Ok(if created {
+            CreateOutcome::Created
+        } else {
+            CreateOutcome::AlreadyPresent
+        })
     }
 
     /// Validate local ownership and configuration against the current OVS binding.
@@ -154,79 +189,8 @@ impl<C: OvsControl> OvsBinding<C> {
     }
 }
 
-fn create_or_validate_with<C: OvsControl>(
-    control: &C,
-    spec: &OvsPortSpec,
-    timeout: Duration,
-    poll_interval: Duration,
-) -> Result<CreateOutcome, OvsError> {
-    create_or_validate_configured(
-        control,
-        spec,
-        &HostPortConfig::default(),
-        timeout,
-        poll_interval,
-    )
-}
-
-fn create_or_validate_configured<C: OvsControl>(
-    control: &C,
-    spec: &OvsPortSpec,
-    config: &HostPortConfig,
-    timeout: Duration,
-    poll_interval: Duration,
-) -> Result<CreateOutcome, OvsError> {
-    let mut retry = ConflictRetry::new();
-    let created = loop {
-        if let Some(info) = control.inspect(&spec.port_name)? {
-            info.validate_configured(spec)?;
-            break false;
-        }
-        let names = control.interfaces_with_iface_id(&spec.iface_id)?;
-        if names.iter().any(|name| name != &spec.port_name) {
-            return Err(OvsError::OperationFailed(format!(
-                "OVS iface-id `{}` is already in use",
-                spec.iface_id
-            )));
-        }
-        if !names.is_empty() {
-            retry.after_conflict(OvsError::TransactionConflict(
-                "OVS port appeared after the ADD snapshot".into(),
-            ))?;
-            continue;
-        }
-        match control.add_port_with_config(spec, config) {
-            Ok(()) => break true,
-            Err(error @ OvsError::TransactionConflict(_)) => retry.after_conflict(error)?,
-            Err(error) => {
-                // An I/O failure may follow a commit; clean up owned rows without retrying.
-                return Err(cleanup_failed_create(control, spec, error));
-            }
-        }
-    };
-    let ready = ensure_iface_id_unique(control, spec)
-        .and_then(|()| wait_until_ready(control, &spec.port_name, timeout, poll_interval));
-    if let Err(error) = ready {
-        return Err(if created {
-            cleanup_failed_create(control, spec, error)
-        } else {
-            error
-        });
-    }
-    Ok(if created {
-        CreateOutcome::Created
-    } else {
-        CreateOutcome::AlreadyPresent
-    })
-}
-
-fn wait_until_ready<C: OvsControl>(
-    control: &C,
-    port_name: &str,
-    timeout: Duration,
-    poll_interval: Duration,
-) -> Result<(), OvsError> {
-    let deadline = Instant::now() + timeout;
+fn wait_until_ready<C: OvsControl>(control: &C, port_name: &str) -> Result<(), OvsError> {
+    let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         if control.interface_ready(port_name)? {
             return Ok(());
@@ -234,10 +198,10 @@ fn wait_until_ready<C: OvsControl>(
         if Instant::now() >= deadline {
             return Err(OvsError::OperationFailed(format!(
                 "OVS interface `{port_name}` did not become ready within {} seconds",
-                timeout.as_secs()
+                READY_TIMEOUT.as_secs()
             )));
         }
-        thread::sleep(poll_interval.min(deadline.saturating_duration_since(Instant::now())));
+        thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -322,6 +286,8 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::{Arc, Mutex};
 
+    use dan_core::HostPortConfig;
+
     use crate::{CreateOutcome, OvsBinding, OvsControl, OvsError, OvsPortInfo, OvsPortSpec};
 
     #[derive(Clone, Default)]
@@ -395,7 +361,7 @@ mod tests {
                 .collect())
         }
 
-        fn add_port(&self, spec: &OvsPortSpec) -> Result<(), OvsError> {
+        fn add_port(&self, spec: &OvsPortSpec, _: &HostPortConfig) -> Result<(), OvsError> {
             let mut state = self.0.lock().expect("switch lock");
             state.adds += 1;
             let error = state.add_errors.pop_front();
@@ -425,7 +391,7 @@ mod tests {
         let binding = OvsBinding::new(switch.clone());
         let spec = spec();
         assert_eq!(
-            binding.create_or_validate(&spec),
+            binding.create_or_validate(&spec, &HostPortConfig::default()),
             Ok(CreateOutcome::Created)
         );
         switch
@@ -438,7 +404,7 @@ mod tests {
             .options
             .insert("unmanaged-option".into(), "preserve-me".into());
         assert_eq!(
-            binding.create_or_validate(&spec),
+            binding.create_or_validate(&spec, &HostPortConfig::default()),
             Ok(CreateOutcome::AlreadyPresent)
         );
         let state = switch.0.lock().expect("switch lock");
@@ -462,7 +428,7 @@ mod tests {
             mutate(&mut existing);
             switch.0.lock().expect("switch lock").port = Some(existing.clone());
             assert!(OvsBinding::new(switch.clone())
-                .create_or_validate(&spec)
+                .create_or_validate(&spec, &HostPortConfig::default())
                 .is_err());
             let state = switch.0.lock().expect("switch lock");
             assert_eq!((state.adds, state.deletes), (0, 0));
@@ -475,7 +441,7 @@ mod tests {
         let switch = Switch::default();
         switch.0.lock().expect("switch lock").rival = Some("ordinary-pod-veth".into());
         assert!(OvsBinding::new(switch.clone())
-            .create_or_validate(&spec())
+            .create_or_validate(&spec(), &HostPortConfig::default())
             .is_err());
         let state = switch.0.lock().expect("switch lock");
         assert_eq!((state.adds, state.deletes), (0, 0));
@@ -489,7 +455,7 @@ mod tests {
             OvsError::TransactionConflict("another concurrent snapshot".into()),
         ]);
         assert_eq!(
-            OvsBinding::new(switch.clone()).create_or_validate(&spec()),
+            OvsBinding::new(switch.clone()).create_or_validate(&spec(), &HostPortConfig::default()),
             Ok(CreateOutcome::Created)
         );
         assert_eq!(switch.0.lock().expect("switch lock").adds, 3);
@@ -503,7 +469,8 @@ mod tests {
             state.commit_before_error = true;
         }
         assert!(matches!(
-            OvsBinding::new(uncertain.clone()).create_or_validate(&spec()),
+            OvsBinding::new(uncertain.clone())
+                .create_or_validate(&spec(), &HostPortConfig::default()),
             Err(OvsError::OperationFailed(_))
         ));
         let state = uncertain.0.lock().expect("switch lock");
@@ -521,7 +488,7 @@ mod tests {
                 state.port = existing.then(|| port(&spec()));
             }
             assert!(OvsBinding::new(switch.clone())
-                .create_or_validate(&spec())
+                .create_or_validate(&spec(), &HostPortConfig::default())
                 .is_err());
             let state = switch.0.lock().expect("switch lock");
             assert_eq!(state.deletes, usize::from(!existing));

@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Kata Containers community
 // SPDX-License-Identifier: Apache-2.0
 
-use cni_protocol::{CniCommand, CniEnvironment, CniError, CniErrorCode, DelegateExecutor, NetConf};
+use cni_protocol::{
+    cni_version_at_least_0_4, CniCommand, CniEnvironment, CniError, CniErrorCode, DelegateExecutor,
+    NetConf,
+};
 use dan_core::{
     AttachmentIdentity, Backend, BackendError, NetworkContext, NetworkSelection, PodIdentity,
     Provider, ProviderError,
@@ -30,10 +33,7 @@ pub enum CommandOutput {
 pub fn dispatch(environment: CniEnvironment, input: &[u8]) -> Result<CommandOutput, CniError> {
     let config = NetConf::parse(input)?;
     if environment.command == CniCommand::Check
-        && matches!(
-            config.cni.cni_version.as_str(),
-            "0.1.0" | "0.2.0" | "0.3.0" | "0.3.1"
-        )
+        && !cni_version_at_least_0_4(&config.cni.cni_version)
     {
         return Err(CniError::new(
             CniErrorCode::IncompatibleVersion,
@@ -190,10 +190,11 @@ async fn add_dan(
         if_name: attachment.if_name.clone(),
     };
     let (allocation, logical_port, port_config) = provider
-        .resolve_with_port_config(&identity, &selection)
+        .resolve(&identity, &selection)
         .await
         .map_err(provider_error)?;
     allocation.validate().map_err(provider_error)?;
+    port_config.validate().map_err(provider_error)?;
     backend
         .capabilities()
         .validate(&allocation)
@@ -205,7 +206,7 @@ async fn add_dan(
         logical_port,
     };
     let outcome = backend
-        .add_with_port_config(&context, &port_config)
+        .add(&context, &port_config)
         .await
         .map_err(backend_error)?;
     // A Pod update may have been consumed before the port became visible to the daemon.

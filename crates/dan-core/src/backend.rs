@@ -83,24 +83,12 @@ pub trait Backend: Send + Sync {
 
     fn capabilities(&self) -> BackendCapabilities;
 
-    fn add<'a>(&'a self, context: &'a NetworkContext) -> BackendFuture<'a, BackendAddOutcome>;
-
     /// Create the endpoint with its initial host-side rate, netem and mirror settings.
-    fn add_with_port_config<'a>(
+    fn add<'a>(
         &'a self,
         context: &'a NetworkContext,
-        config: &'a HostPortConfig,
-    ) -> BackendFuture<'a, BackendAddOutcome> {
-        Box::pin(async move {
-            if !config.is_empty() {
-                return Err(BackendError::InvalidInput(format!(
-                    "backend `{}` does not support host port settings",
-                    self.name()
-                )));
-            }
-            self.add(context).await
-        })
-    }
+        port_config: &'a HostPortConfig,
+    ) -> BackendFuture<'a, BackendAddOutcome>;
 
     fn check<'a>(
         &'a self,

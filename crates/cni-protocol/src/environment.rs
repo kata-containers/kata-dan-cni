@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Kata Containers community
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{CniCommand, CniError, CniErrorCode};
+use crate::{validate_identifier, CniCommand, CniError, CniErrorCode};
 use std::collections::BTreeMap;
 use std::env::{self, VarError};
 use std::path::PathBuf;
@@ -112,26 +112,13 @@ fn missing_environment(name: &'static str) -> CniError {
 }
 
 pub fn validate_attachment_identity(container_id: &str, if_name: &str) -> Result<(), CniError> {
-    validate_container_id(container_id)?;
+    validate_identifier(
+        container_id,
+        "CNI_CONTAINERID",
+        CniErrorCode::InvalidEnvironment,
+        "invalid CNI container ID",
+    )?;
     validate_if_name(if_name)
-}
-
-fn validate_container_id(value: &str) -> Result<(), CniError> {
-    let valid = value
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphanumeric)
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
-    if !valid {
-        return Err(CniError::new(
-            CniErrorCode::InvalidEnvironment,
-            "invalid CNI container ID",
-            "CNI_CONTAINERID must start with an ASCII alphanumeric and contain only ASCII alphanumerics, '_', '.', or '-'",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_if_name(value: &str) -> Result<(), CniError> {

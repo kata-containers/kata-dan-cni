@@ -1,7 +1,10 @@
 // Copyright (c) 2026 Kata Containers community
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{CniCommand, CniEnvironment, CniError, CniErrorCode, CniErrorResponse, NetConfList};
+use crate::{
+    cni_version_at_least_0_4, CniCommand, CniEnvironment, CniError, CniErrorCode, CniErrorResponse,
+    NetConfList,
+};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::{self, Write};
@@ -73,7 +76,7 @@ impl DelegateExecutor {
         final_result: Option<&Value>,
     ) -> Result<(), CniError> {
         // disableCheck still requires a CNI version that supports CHECK.
-        if matches!(cni_version, "0.1.0" | "0.2.0" | "0.3.0" | "0.3.1") {
+        if !cni_version_at_least_0_4(cni_version) {
             return Err(CniError::new(
                 CniErrorCode::IncompatibleVersion,
                 "CNI configuration version does not allow CHECK",

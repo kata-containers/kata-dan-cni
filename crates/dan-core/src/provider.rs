@@ -6,6 +6,7 @@ use std::fmt::{Display, Formatter};
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::str::FromStr;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PodIdentity {
@@ -23,6 +24,35 @@ pub struct NetworkSelection {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MacAddress(pub [u8; 6]);
+
+impl Display for MacAddress {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        let [a, b, c, d, e, f] = self.0;
+        write!(formatter, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}")
+    }
+}
+
+impl FromStr for MacAddress {
+    type Err = ProviderError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = || ProviderError::InvalidData(format!("invalid MAC address `{value}`"));
+        let mut parts = value.split(':');
+        let mut bytes = [0; 6];
+        for byte in &mut bytes {
+            let part = parts.next().ok_or_else(invalid)?;
+            // from_str_radix also accepts a leading '+', which is not a hex digit.
+            if part.len() != 2 || part.starts_with('+') {
+                return Err(invalid());
+            }
+            *byte = u8::from_str_radix(part, 16).map_err(|_| invalid())?;
+        }
+        if parts.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(Self(bytes))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Route {
@@ -190,28 +220,17 @@ impl Display for ProviderError {
 
 impl Error for ProviderError {}
 
-pub type ProviderFuture<'a, T = (NetworkAllocation, LogicalPort)> =
+pub type ProviderFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, ProviderError>> + Send + 'a>>;
 
 /// Read-only resolver for an existing allocation and logical port.
-/// Callers must validate the allocation before creating host resources.
+/// Callers must validate the allocation and host port settings before creating host resources.
 pub trait Provider: Send + Sync {
     fn resolve<'a>(
         &'a self,
         identity: &'a PodIdentity,
         selection: &'a NetworkSelection,
-    ) -> ProviderFuture<'a>;
-
-    fn resolve_with_port_config<'a>(
-        &'a self,
-        identity: &'a PodIdentity,
-        selection: &'a NetworkSelection,
-    ) -> ProviderFuture<'a, (NetworkAllocation, LogicalPort, HostPortConfig)> {
-        Box::pin(async move {
-            let (allocation, port) = self.resolve(identity, selection).await?;
-            Ok((allocation, port, HostPortConfig::default()))
-        })
-    }
+    ) -> ProviderFuture<'a, (NetworkAllocation, LogicalPort, HostPortConfig)>;
 
     /// Check that the selected logical port and settings still match the Provider.
     fn verify_port_config<'a>(

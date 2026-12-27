@@ -124,45 +124,18 @@ impl Backend for HostTapBackend {
         }
     }
 
-    fn add<'a>(&'a self, context: &'a NetworkContext) -> BackendFuture<'a, BackendAddOutcome> {
-        Box::pin(async move {
-            self.add_with_port_config(context, &HostPortConfig::default())
-                .await
-        })
-    }
-
-    fn add_with_port_config<'a>(
+    fn add<'a>(
         &'a self,
         context: &'a NetworkContext,
-        config: &'a HostPortConfig,
+        port_config: &'a HostPortConfig,
     ) -> BackendFuture<'a, BackendAddOutcome> {
         Box::pin(async move {
-            config
-                .validate()
-                .map_err(|error| BackendError::InvalidInput(error.to_string()))?;
             let prepared = PreparedAttachment::from_context(context)?;
-            if config.has_qos() {
-                ovs_operation(|| {
-                    use ovs::{OvsControl, OvsDbControl};
-                    match OvsDbControl::default().bridge_datapath_type(OVS_BRIDGE_NAME)? {
-                        Some(datapath) if datapath.is_empty() || datapath == "system" => Ok(()),
-                        Some(_) => Err(OvsError::InvalidInput(
-                            "host-tap rate and Netem settings require the OVS system datapath"
-                                .into(),
-                        )),
-                        None => Err(OvsError::OperationFailed(
-                            "OVS br-int does not exist".into(),
-                        )),
-                    }
-                })
-                .await?;
-            }
             tap::create(&prepared.tap_spec).await?;
 
-            let port_config = config.clone();
+            let port_config = port_config.clone();
             let ovs_outcome = match ovs_operation(move || {
-                OvsBinding::default()
-                    .create_or_validate_with_config(&prepared.ovs_spec, &port_config)
+                OvsBinding::default().create_or_validate(&prepared.ovs_spec, &port_config)
             })
             .await
             {

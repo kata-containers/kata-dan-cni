@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Kata Containers community
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::{CniCommand, CniError, CniErrorCode};
+use crate::{validate_identifier, CniCommand, CniError, CniErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -9,6 +9,12 @@ use std::path::PathBuf;
 
 pub const PLUGIN_TYPE: &str = "kata-dan-cni";
 pub const SUPPORTED_CNI_VERSIONS: &[&str] = &["0.1.0", "0.2.0", "0.3.0", "0.3.1", "0.4.0", "1.0.0"];
+
+/// For supported versions, CNI 0.4.0 introduced CHECK and prevResult on DEL.
+#[must_use]
+pub fn cni_version_at_least_0_4(version: &str) -> bool {
+    !matches!(version, "0.1.0" | "0.2.0" | "0.3.0" | "0.3.1")
+}
 
 fn default_cni_version() -> String {
     // CNI specifies 0.2.0 for old configurations that omit cniVersion.
@@ -128,9 +134,8 @@ impl NetConfList {
             request.insert("runtimeConfig".into(), Value::Object(filtered_runtime));
         }
 
-        let include_previous_result = previous_result.is_some()
-            && !(command == CniCommand::Del
-                && matches!(cni_version, "0.1.0" | "0.2.0" | "0.3.0" | "0.3.1"));
+        let include_previous_result =
+            command != CniCommand::Del || cni_version_at_least_0_4(cni_version);
         if let Some(previous_result) = previous_result.filter(|_| include_previous_result) {
             request.insert("prevResult".into(), previous_result.clone());
         }
@@ -184,33 +189,18 @@ fn validate_cni_identity(cni_version: &str, name: &str) -> Result<(), CniError> 
             ),
         ));
     }
-    validate_network_name(name)?;
-    Ok(())
+    validate_identifier(
+        name,
+        "name",
+        CniErrorCode::InvalidNetworkConfig,
+        "invalid network name",
+    )
 }
 
 fn validate_plugin_type(plugin_type: &str) -> Result<(), CniError> {
     if plugin_type.is_empty() || plugin_type.contains('/') {
         return Err(invalid_delegate(
             "delegate.plugins[0].type is not a safe CNI binary name",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_network_name(name: &str) -> Result<(), CniError> {
-    let valid = !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric);
-    if !valid {
-        return Err(CniError::new(
-            CniErrorCode::InvalidNetworkConfig,
-            "invalid network name",
-            "name must start with an ASCII alphanumeric and contain only ASCII alphanumerics, '_', '.', or '-'",
         ));
     }
     Ok(())

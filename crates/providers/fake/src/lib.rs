@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use dan_core::{
-    LogicalPort, NetworkAllocation, NetworkSelection, PodIdentity, Provider, ProviderFuture,
+    HostPortConfig, LogicalPort, NetworkAllocation, NetworkSelection, PodIdentity, Provider,
+    ProviderFuture,
 };
 
 /// Returns a predetermined allocation without reading any external system.
@@ -26,8 +27,14 @@ impl Provider for FakeProvider {
         &'a self,
         _identity: &'a PodIdentity,
         _selection: &'a NetworkSelection,
-    ) -> ProviderFuture<'a> {
-        Box::pin(async move { Ok((self.allocation.clone(), self.logical_port.clone())) })
+    ) -> ProviderFuture<'a, (NetworkAllocation, LogicalPort, HostPortConfig)> {
+        Box::pin(async move {
+            Ok((
+                self.allocation.clone(),
+                self.logical_port.clone(),
+                HostPortConfig::default(),
+            ))
+        })
     }
 }
 
@@ -67,7 +74,7 @@ mod tests {
         };
 
         let (allocation, resolved_port, policy) = provider
-            .resolve_with_port_config(&identity, &selection)
+            .resolve(&identity, &selection)
             .await
             .expect("provider-neutral resolution");
         assert_eq!(allocation, expected);

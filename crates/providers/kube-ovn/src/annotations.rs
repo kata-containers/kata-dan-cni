@@ -42,7 +42,7 @@ pub(crate) fn parse_port_config(
             "Pod annotation `{loss_key}` must be finite"
         )));
     }
-    let config = HostPortConfig {
+    Ok(HostPortConfig {
         ingress_rate_mbps: parse_rate(annotations, &key(&prefix, INGRESS_RATE))?,
         egress_rate_mbps: parse_rate(annotations, &key(&prefix, EGRESS_RATE))?,
         netem: NetemConfig {
@@ -54,9 +54,7 @@ pub(crate) fn parse_port_config(
         },
         mirror: annotations.get(&key(provider, MIRROR)).map(String::as_str) == Some("true"),
         ..HostPortConfig::default()
-    };
-    config.validate()?;
-    Ok(config)
+    })
 }
 
 fn parse_rate(annotations: &BTreeMap<String, String>, field: &str) -> Result<u64, ProviderError> {
@@ -201,7 +199,7 @@ pub(crate) fn parse(
     )?;
 
     Ok(PodNetworkData {
-        mac_address: parse_mac_address(required(annotations, &key(&prefix, MAC_ADDRESS))?)?,
+        mac_address: required(annotations, &key(&prefix, MAC_ADDRESS))?.parse()?,
         addresses,
         gateways: aligned_gateways,
         default_route: default_route_enabled(annotations, provider, if_name),
@@ -318,28 +316,6 @@ fn default_route_enabled(
         Some("false") => false,
         _ => if_name == "eth0",
     }
-}
-
-fn parse_mac_address(value: &str) -> Result<MacAddress, ProviderError> {
-    let mut bytes = [0_u8; 6];
-    let parts: Vec<_> = value.split(':').collect();
-    if parts.len() != bytes.len() {
-        return Err(ProviderError::InvalidData(format!(
-            "invalid MAC address `{value}`"
-        )));
-    }
-    for (byte, part) in bytes.iter_mut().zip(parts) {
-        if part.len() != 2 {
-            return Err(ProviderError::InvalidData(format!(
-                "invalid MAC address `{value}`"
-            )));
-        }
-        *byte = u8::from_str_radix(part, 16).map_err(|error| {
-            ProviderError::InvalidData(format!("invalid MAC address `{value}`: {error}"))
-        })?;
-    }
-
-    Ok(MacAddress(bytes))
 }
 
 fn parse_routes(value: Option<&str>, field: &str) -> Result<Vec<Route>, ProviderError> {
